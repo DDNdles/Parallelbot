@@ -12,6 +12,9 @@ import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from
 import { join, win32 as winPath } from 'node:path';
 import { bundledFfmpeg } from './downloads.ts';
 
+/** Windows 工作沙箱默认走 Docker Desktop，缺了初始页不放行。Linux 聊天档可回落 python3，Docker 只给 work 用。 */
+const DOCKER_REQUIRED = process.platform === 'win32';
+
 export interface DepItem {
   id: string;
   label: string;
@@ -248,8 +251,9 @@ async function probeOne(id: string, ctx: DepProbe): Promise<DepItem> {
       }
       if (!cli) {
         return {
-          id, label: 'Docker', required: true,
-          state: 'missing', detail: '未安装',
+          id, label: 'Docker', required: DOCKER_REQUIRED,
+          state: 'missing',
+          detail: DOCKER_REQUIRED ? '未安装' : '未安装：聊天可回落本机 Python；工作沙箱需要 Docker',
           install: process.platform === 'win32' ? 'docker' : undefined,
           download: process.platform === 'win32'
             ? 'https://www.docker.com/products/docker-desktop/'
@@ -260,9 +264,9 @@ async function probeOne(id: string, ctx: DepProbe): Promise<DepItem> {
       const info = await run(cli, ['info', '--format', 'ok'], 10_000);
       // 装了但 daemon 没应答 ≠ 没装：这时候要的是「启动」，再给一颗「下载」钮就是误导
       if (!info.ok) {
-        return { id, label: 'Docker', required: true, state: 'idle', detail: `CLI 在（${cli}），daemon 没应答`, launch: 'docker' };
+        return { id, label: 'Docker', required: DOCKER_REQUIRED, state: 'idle', detail: `CLI 在（${cli}），daemon 没应答`, launch: 'docker' };
       }
-      return { id, label: 'Docker', required: true, state: 'ok', detail: cli };
+      return { id, label: 'Docker', required: DOCKER_REQUIRED, state: 'ok', detail: cli };
     }
     case 'python': {
       // Windows 的 `python` 可能是商店占位程序：它也会退出并打一行提示，所以必须认输出里的版本号

@@ -125,7 +125,7 @@ npm start           # 启动内核（原生运行 TS 源码，要求 Node ≥ 24
 
 ### Linux（Ubuntu 等）
 
-需要 **Node.js ≥ 24**。聊天本身不强制 Docker；工作模式沙箱需要 Docker。
+需要 **Node.js ≥ 24**。聊天启动不强制 Docker（沙箱会回落本机 `python3`）；工作模式的隔离沙箱需要 Docker。缺 Docker 时初始页把该项标成可选，不挡住进入控制台。
 
 ```bash
 # 1. 安装 Node 24（若尚未安装，可用发行版或 NodeSource / nvm）

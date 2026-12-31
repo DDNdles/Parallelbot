@@ -49,9 +49,14 @@ test('依赖探测：每项都带名称/状态，缺失项必须给出下载或�
   const node = items.find((i) => i.id === 'node')!;
   assert.equal(node.state, 'ok', '内核就跑在 node 上，这一项不可能不 OK');
   assert.equal(node.required, true);
-  for (const id of ['docker', 'python', 'bash']) {
+  for (const id of ['python', 'bash']) {
     assert.equal(items.find((i) => i.id === id)!.required, true, `${id} 是必备项`);
   }
+  assert.equal(
+    items.find((i) => i.id === 'docker')!.required,
+    process.platform === 'win32',
+    process.platform === 'win32' ? 'Windows 上 Docker 是必备项' : 'Linux 上 Docker 只给工作沙箱，不拦聊天启动',
+  );
   assert.equal(items.find((i) => i.id === 'ffmpeg')!.required, false, 'ffmpeg 只影响语音，可选');
   const llbot = items.find((i) => i.id === 'llbot')!;
   assert.equal(llbot.label, 'LuckyLillia', '这一项按产品名叫，不叫「协议端发行包」');
