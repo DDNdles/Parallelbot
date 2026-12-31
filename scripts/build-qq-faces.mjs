@@ -16,7 +16,9 @@ import { join, resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
 const srcDir = resolve(process.argv[2] || join(root, 'data/llbot/bin/llbot/webui/face'));
 const outDir = join(root, 'data/face');
-const ffmpeg = existsSync(join(root, 'data/bin/ffmpeg.exe')) ? join(root, 'data/bin/ffmpeg.exe') : 'ffmpeg';
+const bundledWin = join(root, 'data/bin/ffmpeg.exe');
+const bundledUnix = join(root, 'data/bin/ffmpeg');
+const ffmpeg = existsSync(bundledWin) ? bundledWin : existsSync(bundledUnix) ? bundledUnix : 'ffmpeg';
 
 if (!existsSync(srcDir)) {
   console.error(`找不到表情源目录：${srcDir}\n先让内核拉好 LLBot（有头/无头都带 webui/face），或用参数指定目录。`);

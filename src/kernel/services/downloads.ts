@@ -16,6 +16,8 @@ import { pipeline } from 'node:stream/promises';
 import { execFile } from 'node:child_process';
 import { ProxyAgent, fetch as undiciFetch } from 'undici';
 import { setFfmpegCandidate } from './media.ts';
+import { ensureExecutable, ffmpegBinName, ffmpegStaticSlug, IS_WIN } from '../util/platform.ts';
+import { extractZip } from '../util/zip.ts';
 
 // =============== 直连 / 系统代理（2026-11-04，Docker 下载慢的完整真相） ===============
 //
@@ -120,17 +122,18 @@ export interface DepFetchSpec {
 
 /** 环境检查页「点击就下载」的全部货源。加新条目先确认直链真的能下（curl -I），别猜。 */
 export const DEP_FETCHES: Record<string, DepFetchSpec> = {
-  docker: {
-    url: 'https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe',
-    file: 'DockerDesktopInstaller.exe',
-  },
+  ...(IS_WIN ? {
+    docker: {
+      url: 'https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe',
+      file: 'DockerDesktopInstaller.exe',
+    },
+  } : {}),
   ffmpeg: {
     // npmmirror 的阿里 CDN：本机实测 ~800KB/s；原先的 gyan.dev 只有 ~100KB/s，一键安装慢就慢在它。
-    // b6.0 这份是 MZ 头的原生 exe（81MB，ffmpeg 6.0），落盘即用、无需解包。
-    // 2026-11-04 验过：200 / 81,114,624 字节 / 4d5a 头 / 无 content-encoding。
-    url: 'https://registry.npmmirror.com/-/binary/ffmpeg-static/b6.0/ffmpeg-win32-x64',
-    file: 'ffmpeg.exe',
-    bin: 'ffmpeg.exe',
+    // b6.0 这份是对应平台的裸二进制，落盘即用、无需解包。
+    url: `https://registry.npmmirror.com/-/binary/ffmpeg-static/b6.0/ffmpeg-${ffmpegStaticSlug()}`,
+    file: ffmpegBinName(),
+    bin: ffmpegBinName(),
   },
 };
 
@@ -162,7 +165,7 @@ export function fetchState(id: string): FetchState | null {
 
 /** 内核自带的 ffmpeg 落点：media.ts 与依赖探测都从这里读，别各写一份路径 */
 export function bundledFfmpeg(dataDir: string): string {
-  return join(dataDir, 'bin', 'ffmpeg.exe');
+  return join(dataDir, 'bin', ffmpegBinName());
 }
 
 /**
@@ -209,7 +212,9 @@ async function finish(state: FetchState, spec: DepFetchSpec, dataDir: string): P
     if (spec.bin) {
       // 原生 exe：进 data/bin（与 unpackBin 的产物同位置），落盘即用
       mkdirSync(join(dataDir, 'bin'), { recursive: true });
-      renameSync(state.dest, join(dataDir, 'bin', spec.bin));
+      const binPath = join(dataDir, 'bin', spec.bin);
+      renameSync(state.dest, binPath);
+      ensureExecutable(binPath);
       // 转码那头缓存过"没有 ffmpeg"，不清掉要等重启才认新位置
       setFfmpegCandidate(bundledFfmpeg(dataDir));
     }
@@ -307,11 +312,7 @@ async function unpackBin(zip: string, want: string, target: string): Promise<voi
   const dir = join(target, '..', '_unpack');
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
-  // Windows 自带 bsdtar 解 zip（PATH 里的 GNU tar 不行，所以走绝对路径）；必须异步，别阻塞事件循环
-  const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
-  await new Promise<void>((resolve, reject) => {
-    execFile(tar, ['-xf', zip, '-C', dir], { timeout: 300_000 }, (e) => (e ? reject(e) : resolve()));
-  });
+  await extractZip(zip, dir);
   const found = findDeep(dir, want, 4);
   if (!found) throw new Error(`解压后没找到 ${want}`);
   mkdirSync(join(target, '..'), { recursive: true });

@@ -116,11 +116,51 @@ irm https://raw.githubusercontent.com/DDNdles/Parallelbot/main/scripts/install.p
 
 ```bash
 git clone https://github.com/DDNdles/Parallelbot.git
-cd parallel
+cd Parallelbot
 
 npm install         # 安装依赖（运行时核心仅依赖 ws 与 pi agent runtime）
 npm run build       # 构建桌面端（Next.js 静态导出至 ui/）
 npm start           # 启动内核（原生运行 TS 源码，要求 Node ≥ 24）
+```
+
+### Linux（Ubuntu 等）
+
+需要 **Node.js ≥ 24**。聊天本身不强制 Docker；工作模式沙箱需要 Docker。
+
+```bash
+# 1. 安装 Node 24（若尚未安装，可用发行版或 NodeSource / nvm）
+node -v    # 应显示 v24 或更高
+
+# 2. 系统依赖（Python 3、unzip、ffmpeg；可选 Docker）
+sudo apt-get update
+sudo apt-get install -y python3 unzip ffmpeg
+# 工作沙箱需要时再装：
+# sudo apt-get install -y docker.io
+# sudo usermod -aG docker "$USER"   # 重新登录后生效
+
+# 3. 安装依赖并构建桌面端
+git clone https://github.com/DDNdles/Parallelbot.git
+cd Parallelbot
+bash scripts/install.sh
+
+# 4. 启动
+./parallel.sh
+# 或：npm start
+```
+
+启动后内核会打印桌面端地址（默认 `http://127.0.0.1:3080`，日志里带 `#token=`）。无图形界面时设置 `PARALLEL_NO_BROWSER=1`。
+
+Linux 首次运行默认使用 **LLBot 无头直连**（不依赖本机 QQ 窗口）。登录需要：
+
+1. 在 [auth.luckylillia.com](https://auth.luckylillia.com) 申请 LLBot Auth Token，填进桌面端或 `data/secrets.json` 的 `llbotAuthToken`
+2. 用准备好的 QQ 账号扫码
+
+也可以自备任意 OneBot 11 实现，把反向 WebSocket 指到 `ws://127.0.0.1:3001/onebot`。NapCat / SnowLuma 的**内嵌托管**（注入本机 QQNT）目前仍只支持 Windows。
+
+跑测试：
+
+```bash
+npm test
 ```
 
 ---

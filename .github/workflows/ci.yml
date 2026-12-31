@@ -20,8 +20,11 @@ jobs:
       - run: npm run typecheck
 
   test:
-    # 与开发环境同 OS：测试里有 Windows 特定路径（spawn 参数/路径边界）
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

@@ -398,10 +398,19 @@ async function handle(kernel: Kernel, uiRoot: string, req: IncomingMessage, res:
       }
       // 只允许拉 Docker Desktop（装了就绪不了的那种「没启动」）：按 id 白名单，绝不拿 body 里的路径去 spawn
       if (b === 'start' && req.method === 'POST') {
-        const exe = String(body.id ?? '') === 'docker' ? dockerDesktopExe() : '';
-        if (!exe) return send({ error: '没探到 Docker Desktop，请自己启动它后再重新检测' }, 409);
-        spawn(exe, [], { detached: true, stdio: 'ignore' }).unref();
-        return send({ ok: true, exe });
+        if (String(body.id ?? '') !== 'docker') return send({ error: '目前只支持拉起 Docker' }, 400);
+        if (process.platform === 'win32') {
+          const exe = dockerDesktopExe();
+          if (!exe) return send({ error: '没探到 Docker Desktop，请自己启动它后再重新检测' }, 409);
+          spawn(exe, [], { detached: true, stdio: 'ignore' }).unref();
+          return send({ ok: true, exe });
+        }
+        const root = typeof process.getuid === 'function' && process.getuid() === 0;
+        const child = root
+          ? spawn('systemctl', ['start', 'docker'], { detached: true, stdio: 'ignore' })
+          : spawn('sudo', ['-n', 'systemctl', 'start', 'docker'], { detached: true, stdio: 'ignore' });
+        child.unref();
+        return send({ ok: true, exe: 'docker' });
       }
       if (b === 'done' && req.method === 'POST') {
         kernel.config.config.ui.setupDoneAt = nowMs();

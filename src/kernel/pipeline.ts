@@ -45,6 +45,7 @@ import { CONTEXT_CONTINUITY_TEXT, TRUST_BOUNDARY_TEXT, chatIdentitySystem, chatO
 import { fileURLToPath } from 'node:url';
 import { isAbsolute, join } from 'node:path';
 import { existsSync } from 'node:fs';
+import { isHostAbsolute } from './util/platform.ts';
 
 /** 按扩展名猜媒体类型；猜不出来返回 undefined，由线格式按 kind 兜底 */
 function mimeOf(hint: string): string | undefined {
@@ -68,7 +69,7 @@ export function attachmentsOf(event: ChatEvent): MessageAttachment[] {
     const url = cands.find((v) => /^https?:\/\//.test(v));
     // 段里的 file 常常是协议端的文件号（"xxx.amr" 这种裸名），那不是路径：当成路径会让内核去读一个
     // 并不存在的文件，还把 url 那条回退顶掉——顶层图片/语音就是这么一声不吭地进不了模型的。
-    const local = cands.find((v) => !/^https?:\/\//.test(v) && (v.startsWith('file://') || isAbsolute(v)));
+    const local = cands.find((v) => !/^https?:\/\//.test(v) && (v.startsWith('file://') || isHostAbsolute(v)));
     const path = local ? (local.startsWith('file://') ? fileURLToPath(local) : local) : undefined;
     if (!url && !path) return;
     // QQ 的下载地址是 `.../download?appid=...`，扩展名只在文件名上，所以按 路径→名字→URL 依次猜

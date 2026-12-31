@@ -62,7 +62,10 @@ test('依赖探测：每项都带名称/状态，缺失项必须给出下载或�
   for (const id of ['docker', 'ffmpeg']) {
     const it = items.find((i) => i.id === id)!;
     if (it.state !== 'missing') continue;
-    assert.ok(it.install, `${id} 缺失时要有「点击就下载」`);
+    // Linux 不代下 Docker Desktop 安装器，只留官网；ffmpeg 两边都由内核代下
+    if (id === 'ffmpeg' || process.platform === 'win32') {
+      assert.ok(it.install, `${id} 缺失时要有「点击就下载」`);
+    }
     assert.ok(it.download, `${id} 缺失时还要留官网链接（第二个渠道）`);
   }
 
@@ -102,8 +105,14 @@ test('依赖探测：每项都带名称/状态，缺失项必须给出下载或�
 
 test('代下载只认白名单：不在表里的 id 一律拒绝，绝不拿前端传来的 URL 去 fetch', () => {
   assert.throws(() => startDepFetch('evil', mkdtempSync(join(tmpdir(), 'parallel-dl-'))), /白名单/);
-  assert.match(DEP_FETCHES.docker.url, /^https:\/\/desktop\.docker\.com\//);
-  assert.equal(DEP_FETCHES.ffmpeg.bin, 'ffmpeg.exe', 'ffmpeg 是唯一"下完落进 data/bin 就能用"的（npmmirror 裸 exe，无需解包）');
+  if (process.platform === 'win32') {
+    assert.match(DEP_FETCHES.docker.url, /^https:\/\/desktop\.docker\.com\//);
+    assert.equal(DEP_FETCHES.ffmpeg.bin, 'ffmpeg.exe', 'ffmpeg 是唯一"下完落进 data/bin 就能用"的（npmmirror 裸二进制，无需解包）');
+  } else {
+    assert.equal(DEP_FETCHES.docker, undefined, 'Linux 不代下 Windows 的 Docker Desktop 安装器');
+    assert.equal(DEP_FETCHES.ffmpeg.bin, 'ffmpeg', 'Linux 代下载的是无后缀 ffmpeg 二进制');
+    assert.match(DEP_FETCHES.ffmpeg.url, /ffmpeg-linux-/);
+  }
 });
 
 test('depsReady：只看必备项', () => {  const mk = (over: Partial<DepItem> & { id: string }, required = true): DepItem => ({

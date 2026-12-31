@@ -9,7 +9,7 @@
  */
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join, win32 as winPath } from 'node:path';
 import { bundledFfmpeg } from './downloads.ts';
 
 export interface DepItem {
@@ -103,13 +103,22 @@ function pythonCandidates(): string[] {
 export function qqPathFromUninstallString(s: string): string {
   const m = /"([^"]+)"|(\S+)/.exec(s.trim());
   const exe = m?.[1] ?? m?.[2] ?? '';
-  return exe ? join(dirname(exe), 'QQ.exe') : '';
+  // 卸载串永远是 Windows 路径：用 win32 口径拼接，Linux 上跑测试也不会把 `\` 当成普通字符
+  return exe ? winPath.join(winPath.dirname(exe), 'QQ.exe') : '';
 }
 
 export const QQ_DEFAULT_PATHS = [
   'C:\\Program Files\\Tencent\\QQNT\\QQ.exe',
   'C:\\Program Files (x86)\\Tencent\\QQNT\\QQ.exe',
   'D:\\QQ\\QQ.exe',
+];
+
+/** Linux QQNT 常见落点（deb/rpm 装到 /opt/QQ） */
+export const QQ_LINUX_PATHS = [
+  '/opt/QQ/qq',
+  '/usr/bin/qq',
+  '/usr/bin/linuxqq',
+  '/usr/local/bin/qq',
 ];
 
 /** Docker Desktop 主程序（daemon 没起来时由内核替用户拉一下） */
@@ -165,7 +174,7 @@ async function qqFromRunningProcess(): Promise<string> {
 
 export async function findQqInstallPath(cfgPath = ''): Promise<string> {
   if (cfgPath) return existsSync(cfgPath) ? cfgPath : '';
-  if (process.platform !== 'win32') return QQ_DEFAULT_PATHS.find(existsSync) ?? '';
+  if (process.platform !== 'win32') return QQ_LINUX_PATHS.find(existsSync) ?? '';
   const fromRegistry = await qqFromRegistry();
   if (fromRegistry) return fromRegistry;
   const fromProcess = await qqFromRunningProcess();
@@ -211,8 +220,8 @@ async function probeOne(id: string, ctx: DepProbe): Promise<DepItem> {
           : 'onebot.llbot.qqPath';
       return {
         id, label: 'QQNT 客户端', required: ctx.headed, state: path ? 'ok' : 'missing',
-        detail: path || `没探到 QQ.exe：装好后重启内核，或在 data/config.json 写 ${cfgKey}`,
-        download: 'https://im.qq.com/pcqq/',
+        detail: path || `没探到 QQ 客户端：装好后重启内核，或在 data/config.json 写 ${cfgKey}`,
+        download: process.platform === 'win32' ? 'https://im.qq.com/pcqq/' : 'https://im.qq.com/linuxqq/index.shtml',
       };
     }
     case 'llbot': {
@@ -241,8 +250,10 @@ async function probeOne(id: string, ctx: DepProbe): Promise<DepItem> {
         return {
           id, label: 'Docker', required: true,
           state: 'missing', detail: '未安装',
-          install: 'docker',
-          download: 'https://www.docker.com/products/docker-desktop/',
+          install: process.platform === 'win32' ? 'docker' : undefined,
+          download: process.platform === 'win32'
+            ? 'https://www.docker.com/products/docker-desktop/'
+            : 'https://docs.docker.com/engine/install/ubuntu/',
         };
       }
       // 预算与沙箱侧 probeDocker 一致（10s）：daemon 冷启动时两边不能一个说有一个说没有
@@ -255,7 +266,10 @@ async function probeOne(id: string, ctx: DepProbe): Promise<DepItem> {
     }
     case 'python': {
       // Windows 的 `python` 可能是商店占位程序：它也会退出并打一行提示，所以必须认输出里的版本号
-      for (const [bin, args] of [['python', ['--version']], ['py', ['-3', '--version']]] as [string, string[]][]) {
+      const pyBins: [string, string[]][] = process.platform === 'win32'
+        ? [['python', ['--version']], ['py', ['-3', '--version']]]
+        : [['python3', ['--version']], ['python', ['--version']]];
+      for (const [bin, args] of pyBins) {
         const r = await run(bin, args, 3000);
         const ver = /([Pp]ython\s+\d+\.\d+(?:\.\d+)?)/.exec(r.out);
         if (r.ok && ver) {
@@ -290,7 +304,8 @@ async function probeOne(id: string, ctx: DepProbe): Promise<DepItem> {
       }
       return {
         id, label: 'Bash', required: true,
-        state: 'missing', detail: '未安装', download: 'https://git-scm.com/download/win',
+        state: 'missing', detail: '未安装',
+        download: process.platform === 'win32' ? 'https://git-scm.com/download/win' : 'https://git-scm.com/download/linux',
       };
     }
     case 'ffmpeg': {
@@ -305,7 +320,7 @@ async function probeOne(id: string, ctx: DepProbe): Promise<DepItem> {
         detail: r.ok ? (hit ? '已就位（data/bin）' : ver || '可用') : '未安装：语音消息不会送进模型（其余功能不受影响）',
         // 一个 exe 的东西，内核下完顺手解出来就能用，所以两个渠道都给
         install: r.ok ? undefined : 'ffmpeg',
-        download: 'https://www.gyan.dev/ffmpeg/download/',
+        download: process.platform === 'win32' ? 'https://www.gyan.dev/ffmpeg/download/' : 'https://ffmpeg.org/download.html',
       };
     }
   }
