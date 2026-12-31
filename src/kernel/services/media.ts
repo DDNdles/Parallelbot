@@ -1,4 +1,5 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { commandOnPath } from '../util/platform.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -45,8 +46,7 @@ export function findFfmpeg(): string | null {
   const env = (process.env.PARALLEL_FFMPEG ?? '').trim();
   if (env && existsSync(env)) return (ffmpegBin = env);
   const bin = env || 'ffmpeg';
-  const probe = spawnSync(process.platform === 'win32' ? 'where' : 'which', [bin], { timeout: 5000 });
-  ffmpegBin = probe.status === 0 ? bin : null;
+  ffmpegBin = commandOnPath(bin) ? bin : null;
   return ffmpegBin;
 }
 

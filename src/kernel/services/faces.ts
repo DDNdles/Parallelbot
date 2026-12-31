@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
+import { bundledFfmpeg } from './downloads.ts';
 
 /**
  * QQ 表情运行时资源：`data/face/<id>.webp`。
@@ -33,7 +34,7 @@ async function run(dataDir: string, log: { info: (m: string) => void; warn: (m: 
     .filter((f) => !existing.has(`${f.replace(/\.png$/, '')}.webp`));
   if (!pngs.length) return existing.size;
 
-  const bundled = join(dataDir, 'bin', 'ffmpeg.exe');
+  const bundled = bundledFfmpeg(dataDir);
   let ffmpeg = 'ffmpeg';
   if (existsSync(bundled)) ffmpeg = bundled;
   else {

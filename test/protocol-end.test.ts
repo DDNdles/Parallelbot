@@ -17,6 +17,7 @@ import {
   SnowLumaManager, mergeSnowlumaOneBotConfig, snowlumaWsClient,
 } from '../src/kernel/services/snowluma.ts';
 import { qqPathFromUninstallString } from '../src/kernel/services/deps.ts';
+import { win32 as winPath } from 'node:path';
 import { MockOneBot } from './helpers/mock-onebot.ts';
 
 /**
@@ -80,8 +81,8 @@ test('反向 WS 客户端写成官方 schema，并保留用户已有的其它网
 });
 
 test('QQ 路径按官方启动脚本的口径从注册表卸载器路径推出', () => {
-  assert.equal(qqPathFromUninstallString('"C:\\Program Files\\Tencent\\QQNT\\Uninstall.exe"'), join('C:\\Program Files\\Tencent\\QQNT', 'QQ.exe'));
-  assert.equal(qqPathFromUninstallString('C:\\QQNT\\Uninstall.exe'), join('C:\\QQNT', 'QQ.exe'));
+  assert.equal(qqPathFromUninstallString('"C:\\Program Files\\Tencent\\QQNT\\Uninstall.exe"'), winPath.join('C:\\Program Files\\Tencent\\QQNT', 'QQ.exe'));
+  assert.equal(qqPathFromUninstallString('C:\\QQNT\\Uninstall.exe'), winPath.join('C:\\QQNT', 'QQ.exe'));
   assert.equal(qqPathFromUninstallString(''), '');
 });
 
@@ -180,7 +181,8 @@ test('API：换端入口（设置页胶囊）：切换落盘并停旧起新；�
     return { status: r.status, body: ANY(await r.json()) };
   };
   try {
-    assert.equal((await get('/api/login/status')).protocol, 'snowluma');
+    const defaultFlavor = process.platform === 'win32' ? 'snowluma' : 'llbot';
+    assert.equal((await get('/api/login/status')).protocol, defaultFlavor);
     // 换端入口（设置页胶囊）：停旧端→落盘→（托管内核）起新端；未知档拒绝；noApi 不该触发下载
     assert.equal((await post('/api/login/protocol', { flavor: 'bogus' })).status, 400);
     const toLlbot = await post('/api/login/protocol', { flavor: 'llbot' });
@@ -248,7 +250,7 @@ test('API：换端入口（设置页胶囊）：切换落盘并停旧起新；�
     assert.equal(snow.qqProfileDir, 'F:\\qq-bot');
     assert.equal(snow.webuiPort, 5200);
     assert.equal(snow.managed, undefined, '托管没有开关入口');
-    assert.equal(ANY(ANY(kernel.config.config.onebot).llbot).mode, 'pmhq');
+    assert.equal(ANY(ANY(kernel.config.config.onebot).llbot).mode, process.platform === 'win32' ? 'pmhq' : 'direct');
     await post('/api/config', { onebot: { napcat: { webuiPort: 99999 }, snowluma: { webuiPort: 99999 } } });
     assert.equal(ANY(ANY(kernel.config.config.onebot).napcat).webuiPort, 7000, '越界端口不改值');
     assert.equal(ANY(ANY(kernel.config.config.onebot).snowluma).webuiPort, 5200, 'SnowLuma 越界端口不改值');

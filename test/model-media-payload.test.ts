@@ -406,8 +406,8 @@ test('超出 historyLimit 的旧消息不进请求体：它带的图也不出现
 
 test('动图表情（QQ 存成 .png 但内容是两帧 GIF）：进请求体的是 JPEG 分帧拼图 + 一句排版说明', async () => {
   // 项目自带的 ffmpeg 是抽帧的前提（测试的 dataDir 是临时目录，PATH 里通常也没有）
-  const bundled = join(process.cwd(), 'data', 'bin', 'ffmpeg.exe');
-  if (!existsSync(bundled)) return;
+  const bundled = [join(process.cwd(), 'data', 'bin', 'ffmpeg.exe'), join(process.cwd(), 'data', 'bin', 'ffmpeg')].find((p) => existsSync(p));
+  if (!bundled) return;
   const { setFfmpegCandidate } = await import('../src/kernel/services/media.ts');
   setFfmpegCandidate(bundled);
 
@@ -433,8 +433,8 @@ test('动图表情（QQ 存成 .png 但内容是两帧 GIF）：进请求体的�
 // 同一条动图在 200 条窗口里被反复发：每出现一次就摊一张 3×3 拼图，几次重复就是几十张"同一只吉他"，
 // 模型会把它判成刷屏。去重后只附第一张，后面只留一句"同一条又出现了一次"。
 test('同一条动图在窗口里重复出现：只附一次分帧拼图，后面的只留说明', async () => {
-  const bundled = join(process.cwd(), 'data', 'bin', 'ffmpeg.exe');
-  if (existsSync(bundled)) {
+  const bundled = [join(process.cwd(), 'data', 'bin', 'ffmpeg.exe'), join(process.cwd(), 'data', 'bin', 'ffmpeg')].find((p) => existsSync(p));
+  if (bundled) {
     const { setFfmpegCandidate } = await import('../src/kernel/services/media.ts');
     setFfmpegCandidate(bundled);
   }

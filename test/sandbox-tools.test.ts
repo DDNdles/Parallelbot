@@ -184,6 +184,8 @@ test('sandbox_glob：跨层匹配、无斜杠模式等价 **/，最近修改优�
     await k.call('sandbox_write', { path: 'sub/mid.csv', content: 'c' });
     await k.call('sandbox_write', { path: 'docs/deep/x.csv', content: 'd' });
     // 重写 top.md：让它的 mtime 变成最新（排序断言才不依赖写入顺序的巧合）
+    // 部分 Linux 文件系统 mtime 精度不够，同一毫秒内的后写文件会排到前面
+    await new Promise((r) => setTimeout(r, 20));
     await k.call('sandbox_write', { path: 'top.md', content: 'a2' });
 
     const md = await k.call('sandbox_glob', { pattern: '**/*.md' });

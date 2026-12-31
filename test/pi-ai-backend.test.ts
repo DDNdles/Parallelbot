@@ -358,8 +358,8 @@ test('动图识别：GIF 多帧/单帧、PNG、WEBP 按内容判断，不信扩�
 test('动图进模型：请求里是 JPEG 分帧拼图 + 一句排版说明，不是原始 GIF', async () => {
   const { setFfmpegCandidate } = await import('../src/kernel/services/media.ts');
   // 测试的 dataDir 是临时目录、PATH 里也没有 ffmpeg：指向项目自带的那份（没有就跳过这条）
-  const bundled = join(process.cwd(), 'data', 'bin', 'ffmpeg.exe');
-  if (!existsSync(bundled)) return;
+  const bundled = [join(process.cwd(), 'data', 'bin', 'ffmpeg.exe'), join(process.cwd(), 'data', 'bin', 'ffmpeg')].find((p) => existsSync(p));
+  if (!bundled) return;
   setFfmpegCandidate(bundled);
   reset();
   const gif = join(dataDir, 'anim.gif');

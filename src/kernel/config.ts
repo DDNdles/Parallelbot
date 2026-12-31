@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { existsSync } from 'node:fs';
 import { readJson, atomicWriteJson } from './util/fsutil.ts';
 import { coerceLike, deepMerge } from './util/misc.ts';
 import { randomBytes } from 'node:crypto';
@@ -352,6 +353,7 @@ export class ConfigStore {
   ) {
     this.configFile = join(dataDir, 'config.json');
     this.secretsFile = join(dataDir, 'secrets.json');
+    const freshInstall = !existsSync(this.configFile);
     const loaded = readJson<Partial<KernelConfig>>(this.configFile, {});
     // 先按默认值骨架做类型矫正，再合并回默认配置：以前 coerceLike 的结果紧接着被
     // deepMerge(defaults, loaded) 整体覆盖，手改 config.json 写错类型的值会原样进运行时。
@@ -363,6 +365,12 @@ export class ConfigStore {
     this.secrets = { ...defaultSecrets(), ...readJson<Partial<Secrets>>(this.secretsFile, {}) };
     this.secrets.providerKeys = this.secrets.providerKeys ?? {};
     this.secrets.pluginSecrets = this.secrets.pluginSecrets ?? {};
+    // Linux 首次安装：SnowLuma / NapCat 托管只接 Windows QQNT。默认改走 LLBot 无头直连，
+    // 内核可以自己拉起 Linux CLI；Windows 仍保持 SnowLuma 默认，已有 config.json 一律不改。
+    if (freshInstall && process.platform !== 'win32') {
+      this.config.onebot.flavor = 'llbot';
+      this.config.onebot.llbot.mode = 'direct';
+    }
     // 迁移：协议端托管改为常驻，三端配置里的 managed 键一并清掉；未知旧键一并清理
     for (const end of ['llbot', 'napcat', 'snowluma'] as const) {
       const block = (this.config.onebot as any)[end];

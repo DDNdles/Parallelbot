@@ -323,7 +323,7 @@ test('LLBotManager: 没设预期 bot 账号也能启动（登哪个就是哪个�
   try {
     // 发行包就位（免下载）+ 本机 QQ 进程盘点放行 + spawn 换成空操作：
     // 这里只验证「预期账号这道闸没了」，进程真拉起不在测试范围内
-    writeFileSync(join(root, 'llbot', 'llbot.exe'), '');
+    writeFileSync(join(root, 'llbot', process.platform === 'win32' ? 'llbot.exe' : 'llbot'), '');
     (mgr as unknown as { probeQqProcesses(): Promise<{ total: number; ours: number } | null> }).probeQqProcesses = async () => ({ total: 0, ours: 0 });
     (mgr as unknown as { spawn(home: string): void }).spawn = () => {};
     await mgr.start();

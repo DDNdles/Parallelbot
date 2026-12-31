@@ -8,6 +8,7 @@ import type { ChatRef, SandboxEntry, SandboxRunResult, SandboxStat, SandboxWrite
 import { SlidingWindowCounter } from '../ratelimit.ts';
 import { newId, nowMs, truncate, safeKeyPart } from '../util/misc.ts';
 import { dockerBinCandidates } from './deps.ts';
+import { hostPythonBin } from '../util/platform.ts';
 
 /** 异步跑一条 docker 短命令：调用方只关心成功/失败（同步版会冻结事件循环） */
 function dockerCmd(bin: string, args: string[], timeoutMs: number): Promise<{ stdout: string; stderr: string }> {
@@ -218,6 +219,11 @@ export class SandboxService {
     const root = this.root(chat);
     if (typeof relPath !== 'string' || relPath.trim() === '') {
       throw new SandboxError('路径不能为空');
+    }
+    // 拒绝盘符/UNC：POSIX 上 `C:\Windows\...` 不是绝对路径，resolve 会把它当成沙箱内的相对名
+    const trimmed = relPath.trim();
+    if (/^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\')) {
+      throw new SandboxError(`路径越界：只允许访问当前会话沙箱目录内的文件（${this.chatKey(chat)}）`);
     }
     // 拒绝盘符/UNC/绝对路径，交给相对解析
     const abs = resolve(root, relPath);
@@ -885,7 +891,7 @@ export class SandboxService {
         ? ['-I', '-u', '-c', code]                       // -I 隔离模式：不加载用户 site-packages/环境变量
         : ['--input-type=module', '-e', code];
 
-      const child = spawn(language === 'python' ? process.env.PARALLEL_PYTHON || 'python' : process.execPath, args, {
+      const child = spawn(language === 'python' ? hostPythonBin() : process.execPath, args, {
         cwd,
         windowsHide: true,
         env: {

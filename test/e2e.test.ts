@@ -436,7 +436,7 @@ test('沙箱：真实执行 python（超时/输出截断机制）', async (t) =>
       COMSPEC: process.env.COMSPEC ?? '',
       PYTHONIOENCODING: 'utf-8',
     };
-    const probe = spawnSync(process.env.PARALLEL_PYTHON || 'python', ['-I', '-u', '-c', 'print(1)'], {
+    const probe = spawnSync(process.env.PARALLEL_PYTHON || (process.platform === 'win32' ? 'python' : 'python3'), ['-I', '-u', '-c', 'print(1)'], {
       timeout: 15_000, windowsHide: true, env: probeEnv,
     });
     if (probe.status !== 0 || !String(probe.stdout ?? '').includes('1')) {

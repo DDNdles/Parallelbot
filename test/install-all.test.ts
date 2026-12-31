@@ -75,7 +75,7 @@ test('一键安装：已就绪的项跳过，缺的走 winget，装完探测转 
     hasWinget: async () => true,
     exec: async (bin, args) => {
       calls.push(`${bin} ${args.slice(0, 3).join(' ')}`);
-      if (bin === 'winget' && args.includes('Python.Python.3.13')) {
+      if ((bin === 'winget' && args.includes('Python.Python.3.13')) || args.includes('python3')) {
         items.set('python', { id: 'python', label: 'python', required: true, state: 'ok', detail: 'Python 3.13（新装的）' });
       }
       return { ok: true, out: '' };
@@ -89,8 +89,12 @@ test('一键安装：已就绪的项跳过，缺的走 winget，装完探测转 
   assert.equal(byId.get('python')!.state, 'ok');
   assert.match(byId.get('python')!.detail, /Python 3\.13/);
   assert.equal(byId.get('node')!.state, 'ok', '本来就绪的项标 ok');
-  assert.ok(calls.length >= 1 && calls[0].startsWith('winget install --id Python.Python.3.13'), calls.join('\n'));
-  assert.equal(calls.filter((c) => c.includes('Git.Git')).length, 0, 'bash 已就绪，不该再跑 winget');
+  if (process.platform === 'win32') {
+    assert.ok(calls.length >= 1 && calls[0].startsWith('winget install --id Python.Python.3.13'), calls.join('\n'));
+    assert.equal(calls.filter((c) => c.includes('Git.Git')).length, 0, 'bash 已就绪，不该再跑 winget');
+  } else {
+    assert.ok(calls.some((c) => c.includes('apt-get')), calls.join('\n'));
+  }
   rmSync(ctx.dataDir, { recursive: true, force: true });
 });
 
@@ -104,7 +108,7 @@ test('一键安装：没有 winget → 标「需要你处理」，其余步骤�
   const done = await untilDone();
   const byId = new Map(done.steps.map((s) => [s.id, s]));
   assert.equal(byId.get('python')!.state, 'manual');
-  assert.match(byId.get('python')!.detail, /没有 winget/);
+  assert.match(byId.get('python')!.detail, process.platform === 'win32' ? /没有 winget/ : /apt-get install -y python3/);
   assert.equal(byId.get('bash')!.state, 'manual');
   assert.equal(done.ready, false, '必备项没齐');
   rmSync(ctx.dataDir, { recursive: true, force: true });

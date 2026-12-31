@@ -1,5 +1,5 @@
 import { spawn, execFile, type ChildProcess } from 'node:child_process';import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync, statSync, renameSync, createWriteStream } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync, readdirSync, statSync, renameSync, createWriteStream, chmodSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { join } from 'node:path';
@@ -12,6 +12,8 @@ import { LlbotIdentity, parseLlbotLine } from './llbot-identity.ts';
 import { sha256File } from './integrity.ts';
 import { ensureFaces } from './faces.ts';
 import { findQqInstallPath } from './deps.ts';
+import { extractZip } from '../util/zip.ts';
+import { ensureExecutable, IS_WIN } from '../util/platform.ts';
 
 /**
  * 有头模式前置检查的判定（纯函数，便于测试）。
@@ -201,9 +203,14 @@ export class LLBotManager implements ProtocolEnd {
     return !!this.child && !this.child.killed && this.child.exitCode === null;
   }
 
-  /** 托管根目录：<data>/llbot/（llbot.exe 与其 data/ 同层） */
+  /** 托管根目录：<data>/llbot/（启动器与其 data/ 同层；Windows 是 llbot.exe，Linux 是 llbot） */
   homeDir(): string {
     return join(this.config.dataDir, 'llbot');
+  }
+
+  /** 当前平台的 CLI 启动器文件名 */
+  launcherName(): string {
+    return IS_WIN ? 'llbot.exe' : 'llbot';
   }
 
   /**
@@ -217,7 +224,7 @@ export class LLBotManager implements ProtocolEnd {
   }
 
   private exePath(): string {
-    return join(this.homeDir(), 'llbot.exe');
+    return join(this.homeDir(), this.launcherName());
   }
 
   webuiUrl(): string {
@@ -229,21 +236,21 @@ export class LLBotManager implements ProtocolEnd {
    *  start() 之后还要过「预期账号」与 PMHQ 前置检查，那些属于登录阶段，不该由安装步骤来满足。 */
   async ensureInstalled(): Promise<void> {
     if (existsSync(this.exePath())) return;
-    if (process.platform !== 'win32') {
-      throw new Error('LLBot 发行包只有 win-x64：其它平台请自行运行 OneBot 11 协议端');
+    if (!llbotRelease()) {
+      throw new Error('当前平台没有可用的 LLBot CLI 发行包：请自行运行 OneBot 11 协议端');
     }
     const home = this.homeDir();
     mkdirSync(home, { recursive: true });
     mkdirSync(this.llbotDataDir(), { recursive: true });
     await this.downloadAndExtract(home);
+    mkdirSync(this.llbotDataDir(), { recursive: true });
   }
 
   /** 启动托管：准备目录/配置/token/发行包后拉起。幂等。 */
   async start(): Promise<void> {
     if (this.running()) return;
-    // 发行包只有 win-x64：非 Windows 上先下 89MB 再解压失败，报错还会落在更晚的一步
-    if (process.platform !== 'win32') {
-      this.lastError = 'LLBot 内嵌托管目前只支持 Windows（发行包只有 win-x64）；其它平台请自行运行 OneBot 11 协议端，并把反向 WS 指向内核。';
+    if (!llbotRelease()) {
+      this.lastError = 'LLBot 内嵌托管目前支持 Windows 与 Linux；其它平台请自行运行 OneBot 11 协议端，并把反向 WS 指向内核。';
       this.errors.record('warn', 'adapter', this.lastError);
       return;
     }
@@ -258,6 +265,8 @@ export class LLBotManager implements ProtocolEnd {
     if (!existsSync(this.exePath())) {
       await this.downloadAndExtract(home);
     }
+    // 解压后 DATA_DIR 从 <home>/data 切到 <home>/bin/llbot/data，必须再建一次
+    mkdirSync(this.llbotDataDir(), { recursive: true });
     let resolvedQq = '';
     if (this.mode() === 'pmhq') {
       const gate = await this.pmhqPreflight();
@@ -280,6 +289,12 @@ export class LLBotManager implements ProtocolEnd {
     this.writeWebuiToken();
     this.patchAccountConfigs(); // 重启场景：账号配置已存在则直接补丁
     this.cleanLegacyDataDir();
+    // 无头直连必须有签名 Auth Token：没有就拉起也会立刻退出，还会陷入自动重启
+    if (this.mode() === 'direct' && !(this.config.secrets.llbotAuthToken || '').trim()) {
+      this.lastError = `未配置 LLBot Auth Token：请先前往 ${LLBOT_AUTH_PAGE} 申请，填进桌面端或 data/secrets.json 后再登录。`;
+      this.errors.record('warn', 'adapter', this.lastError);
+      return;
+    }
     this.spawn(home, resolvedQq);
   }
 
@@ -288,15 +303,23 @@ export class LLBotManager implements ProtocolEnd {
    * 用 PowerShell 是因为只靠 tasklist 拿不到命令行（拿不到命令行就分不清是哪个档案）。
    */
   private async probeQqProcesses(): Promise<{ total: number; ours: number } | null> {
-    if (process.platform !== 'win32') return null;
     const profile = this.qqProfileDir();
-    const script = `Get-CimInstance Win32_Process -Filter "Name='QQ.exe'" | Select-Object -ExpandProperty CommandLine`;
+    if (process.platform === 'win32') {
+      const script = `Get-CimInstance Win32_Process -Filter "Name='QQ.exe'" | Select-Object -ExpandProperty CommandLine`;
+      const out = await new Promise<string | null>((resolveP) => {
+        execFile('powershell', ['-NoProfile', '-Command', script], { timeout: 8000, windowsHide: true }, (e, stdout) =>
+          resolveP(e ? null : String(stdout)));
+      });
+      if (out === null) return null;
+      const lines = out.split('\n').map((s) => s.trim()).filter(Boolean);
+      return { total: lines.length, ours: profile ? lines.filter((l) => l.includes(profile)).length : lines.length };
+    }
+    if (process.platform !== 'linux') return null;
     const out = await new Promise<string | null>((resolveP) => {
-      execFile('powershell', ['-NoProfile', '-Command', script], { timeout: 8000, windowsHide: true }, (e, stdout) =>
-        resolveP(e ? null : String(stdout)));
+      execFile('ps', ['-eo', 'args'], { timeout: 8000 }, (e, stdout) => resolveP(e ? null : String(stdout)));
     });
     if (out === null) return null;
-    const lines = out.split('\n').map((s) => s.trim()).filter(Boolean);
+    const lines = out.split('\n').map((s) => s.trim()).filter((l) => /(^|\/)(qq|linuxqq)(\s|$)/i.test(l));
     return { total: lines.length, ours: profile ? lines.filter((l) => l.includes(profile)).length : lines.length };
   }
 
@@ -347,6 +370,7 @@ export class LLBotManager implements ProtocolEnd {
   /** Auth Token 写入 data/auth_token.txt（每次启动覆写，便于换 token 后立即生效） */
   private writeAuthToken(): void {
     const token = (this.config.secrets.llbotAuthToken || '').trim();
+    mkdirSync(this.llbotDataDir(), { recursive: true });
     if (!token) {
       this.log.warn(`未配置 secrets.llbotAuthToken：请先前往 ${LLBOT_AUTH_PAGE} 申请并在设置页或 data/secrets.json 填入`);
       return;
@@ -426,6 +450,7 @@ export class LLBotManager implements ProtocolEnd {
 
   /** WebUI 密码（明文存 data/webui_token.txt，LLBot 自管）；缺失时生成。内核调其 API 用 sha256 值鉴权 */
   private writeWebuiToken(): void {
+    mkdirSync(this.llbotDataDir(), { recursive: true });
     const p = join(this.llbotDataDir(), 'webui_token.txt');
     if (!existsSync(p)) writeFileSync(p, randomBytes(12).toString('hex'), 'utf-8');
   }
@@ -516,12 +541,12 @@ export class LLBotManager implements ProtocolEnd {
     } catch { /* ignore */ }
   }
 
-  /** 下载发行包（win-x64 CLI，约 89MB，自带运行时无需 Node）并解压到 home */
+  /** 下载发行包（CLI zip，自带运行时无需 Node）并解压到 home */
   private async downloadAndExtract(home: string): Promise<void> {
     const version = 'v8.2.0'; // 锁定已验证版本；升级改这里
-    const asset = `LLBot-CLI-win-x64.zip`;
-    // 官方 Release API 的 asset digest：升级版本必须同时更新它（sha256sum 形态见发布页）
-    const expectedSha256 = 'e05186e1cfc2c49d5cb8d577cdfd1a48d46dee020094e8424a1ddf8c78144a16';
+    const relInfo = llbotRelease();
+    if (!relInfo) throw new Error('当前平台没有可用的 LLBot CLI 发行包');
+    const { asset, expectedSha256 } = relInfo;
     const rel = `https://github.com/LLOneBot/LuckyLilliaBot/releases/download/${version}/${asset}`;
     // 官方源优先；镜像只作备用（第三方镜像被投毒是真实威胁，不能放第一位）
     const mirrors = [
@@ -559,33 +584,43 @@ export class LLBotManager implements ProtocolEnd {
       }
     }
     if (!ok) {
-      const msg = `LLBot 下载失败（${lastErr}）。可手动下载 ${asset}（releases ${version}，已校验官方 SHA256）解压到 ${home}，确保 llbot.exe 在该目录下，然后重启内核。`;
+      const msg = `LLBot 下载失败（${lastErr}）。可手动下载 ${asset}（releases ${version}，已校验官方 SHA256）解压到 ${home}，确保 ${this.launcherName()} 在该目录下，然后重启内核。`;
       this.errors.record('error', 'adapter', msg, { notifyOwner: true });
       throw new Error(msg);
     }
-    // Windows 自带 bsdtar 解 zip（系统 PATH 里的 GNU tar 不行，用绝对路径）。
-    // 必须异步：execFileSync 解压 89MB 包会阻塞事件循环数秒，e2e 首个 agent loop 回复会被卡到超时。
-    const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
-    await new Promise<void>((resolve, reject) => {
-      execFile(tar, ['-xf', zipPath, '-C', home], (e) => (e ? reject(e) : resolve()));
-    });
+    // 必须异步：解压几十 MB 的包会阻塞事件循环，e2e 首个 agent loop 回复会被卡到超时。
+    await extractZip(zipPath, home);
     rmSync(zipPath, { force: true });
     if (!existsSync(this.exePath())) {
-      // 兼容包内多一层目录的情况：把 llbot.exe 上提到 home 根
+      // 兼容包内多一层目录的情况：把启动器上提到 home 根
       const found = this.findExe(home, 2);
-      if (!found) throw new Error(`解压后未找到 llbot.exe（${home}）`);
+      if (!found) throw new Error(`解压后未找到 ${this.launcherName()}（${home}）`);
       renameSync(found, this.exePath());
     }
+    this.chmodLaunchers(home);
     this.log.info('LLBot 发行包就绪');
     // 表情美术图不随仓库/发布包分发：发行包落好就地把 webui/face 转成 data/face（版权图只留本机）
     void ensureFaces(this.config.dataDir, this.log).catch(() => {});
+  }
+
+  /** zip 解出来的 ELF 常常没有执行位：启动前补上，否则 spawn 会 EACCES */
+  private chmodLaunchers(home: string): void {
+    for (const p of [
+      this.exePath(),
+      join(home, 'bin', 'llbot', 'node'),
+      join(home, 'bin', 'llbot', 'node.exe'),
+      join(home, 'bin', 'pmhq', 'pmhq'),
+      join(home, 'bin', 'pmhq', 'pmhq.exe'),
+    ]) {
+      try { if (existsSync(p)) { chmodSync(p, 0o755); ensureExecutable(p); } } catch { /* 权限不够就留给下次 */ }
+    }
   }
 
   private findExe(dir: string, depth: number): string | null {
     for (const name of readdirSync(dir)) {
       const p = join(dir, name);
       try {
-        if (statSync(p).isFile() && name.toLowerCase() === 'llbot.exe') return p;
+        if (statSync(p).isFile() && name.toLowerCase() === this.launcherName().toLowerCase()) return p;
         if (depth > 0 && statSync(p).isDirectory()) {
           const hit = this.findExe(p, depth - 1);
           if (hit) return hit;
@@ -620,7 +655,7 @@ export class LLBotManager implements ProtocolEnd {
 
   private spawn(home: string, resolvedQqPath = ''): void {
     if (!existsSync(this.exePath())) {
-      this.errors.record('error', 'adapter', `LLBot 启动中止：未找到 llbot.exe（${home}）`, { notifyOwner: true });
+      this.errors.record('error', 'adapter', `LLBot 启动中止：未找到 ${this.launcherName()}（${home}）`, { notifyOwner: true });
       return;
     }
     const uin = this.rememberedUin();
@@ -642,6 +677,7 @@ export class LLBotManager implements ProtocolEnd {
     this.webuiPortActual = 0;
     this.qqMissing = false;
     this.qqExited = false;
+    this.chmodLaunchers(home);
     this.child = spawn(this.exePath(), args, { cwd: home, stdio: ['ignore', 'pipe', 'pipe'] });
     this.startLoginWatch();
     this.startOnlineWatch();
@@ -655,6 +691,11 @@ export class LLBotManager implements ProtocolEnd {
       if (this.qqMissing) {
         this.log.warn(this.lastError);
         this.errors.record('error', 'adapter', this.lastError, { notifyOwner: true });
+        return;
+      }
+      if (/Auth Token/.test(this.lastError) && this.mode() === 'direct') {
+        this.log.warn(this.lastError);
+        this.errors.record('warn', 'adapter', this.lastError);
         return;
       }
       // QQ 是自己退的（在 QQ 窗口里点了退出登录 / 关了 QQ）：这不是崩溃，自动重启 = PMHQ 又把 QQ 拉起来，
@@ -739,7 +780,7 @@ export class LLBotManager implements ProtocolEnd {
     // 捕获致命错误供登录页展示
     if (/FATAL auth failure|uin not in this token/i.test(t)) {
       this.lastError = '签名服务拒绝了本次登录：Auth Token 未绑定该 QQ 号（allowed_uins 不含此 uin）。请到 LLBot 管理端把该 QQ 号绑定进 token。';
-    } else if (/auth_token 未配置/i.test(t)) {
+    } else if (/auth_token 未配置|没有 Auth Token|auth_token\.txt 不存在/i.test(t)) {
       this.lastError = 'LLBot 未检测到 Auth Token（data/auth_token.txt 缺失或为空）。';
     } else if (/未找到 QQ/.test(t)) {
       // 启动器找不到本机 QQ（未装 / 正在更新）：它会问"是否下载并安装？(y/n)"，
@@ -949,4 +990,18 @@ export class LLBotManager implements ProtocolEnd {
       return null;
     }
   }
+}
+
+/** 锁定 v8.2.0 的各平台 CLI 包与 SHA256。升级版本时三处一起改。 */
+function llbotRelease(): { asset: string; expectedSha256: string } | null {
+  if (process.platform === 'win32') {
+    return { asset: 'LLBot-CLI-win-x64.zip', expectedSha256: 'e05186e1cfc2c49d5cb8d577cdfd1a48d46dee020094e8424a1ddf8c78144a16' };
+  }
+  if (process.platform === 'linux' && process.arch === 'arm64') {
+    return { asset: 'LLBot-CLI-linux-arm64.zip', expectedSha256: '50e61bd8692847c03d5fe82c5bd976d41b8ab89c2f56ac734e428915d04ebeb4' };
+  }
+  if (process.platform === 'linux') {
+    return { asset: 'LLBot-CLI-linux-x64.zip', expectedSha256: '3393212d8cd69f022c133c4564b904111b92e6f5e967de0ccaea605a8390cf3d' };
+  }
+  return null;
 }

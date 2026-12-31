@@ -11,9 +11,10 @@
  *
  * 状态机是单例的：同一时间只跑一份，前端轮 GET 看进度；每步都有超时，不会把任务挂死。
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { dockerDesktopExe, depsReady, invalidateDepCache, probeDep, probeDeps, type DepItem, type DepProbe } from './deps.ts';
 import { fetchState, startDepFetch } from './downloads.ts';
+import { IS_WIN } from '../util/platform.ts';
 
 export type InstallStepState = 'queued' | 'running' | 'waiting' | 'ok' | 'skipped' | 'failed' | 'manual';
 
@@ -72,6 +73,13 @@ const WINGET_PKG: Record<string, string> = {
   bash: 'Git.Git',
   qq: 'Tencent.QQ.NT',
   docker: 'Docker.DockerDesktop',
+};
+
+/** Ubuntu/Debian 上能用 apt 代装的包。QQ 不在发行版仓库里，只能人去官网下 deb。 */
+const APT_PKG: Record<string, string[]> = {
+  python: ['python3'],
+  bash: ['bash'],
+  docker: ['docker.io'],
 };
 
 const WINGET_TIMEOUT_MS = 20 * 60_000;
@@ -248,7 +256,7 @@ async function installEnd(ctx: InstallerCtx, step: InstallStep, clock: { now: ()
     ? '发行包解包后仍找不到 NapCat 引导程序'
     : flavor === 'snowluma'
       ? '发行包解包后仍找不到 SnowLuma 入口（index.mjs / node.exe）'
-      : '发行包解包后仍找不到 llbot.exe';
+      : `发行包解包后仍找不到 ${IS_WIN ? 'llbot.exe' : 'llbot'}`;
   settle(step, it, missMsg);
 }
 
@@ -265,13 +273,19 @@ async function installSys(
     step.detail = '当前接入方式不需要 QQNT（无头直连）';
     return;
   }
-  const pkg = WINGET_PKG[step.id];
   const has = ctx.hasWinget ? await ctx.hasWinget() : await defaultHasWinget(ctx);
   if (!has) {
     step.state = 'manual';
-    step.detail = '这台机器没有 winget：点「官网」安装后回到这里重新检测';
+    step.detail = IS_WIN
+      ? '这台机器没有 winget：点「官网」安装后回到这里重新检测'
+      : linuxManualHint(step.id);
     return;
   }
+  if (!IS_WIN) {
+    await installSysLinux(ctx, step, clock, o);
+    return;
+  }
+  const pkg = WINGET_PKG[step.id];
   step.state = 'running';
   step.detail = `正在通过 winget 安装 ${o.item.label}（可能弹出 UAC 或安装窗口）…`;
   const r = await runExec(ctx, 'winget', [
@@ -305,15 +319,21 @@ async function installDocker(
     const has = ctx.hasWinget ? await ctx.hasWinget() : await defaultHasWinget(ctx);
     if (!has) {
       step.state = 'manual';
-      step.detail = '这台机器没有 winget：点「官网」安装 Docker Desktop 后回来重新检测';
+      step.detail = IS_WIN
+        ? '这台机器没有 winget：点「官网」安装 Docker Desktop 后回来重新检测'
+        : '未安装 Docker：sudo apt-get install -y docker.io 后把当前用户加进 docker 组，再重新检测';
       return;
     }
     step.state = 'running';
-    step.detail = '正在通过 winget 安装 Docker Desktop（约 600MB，可能弹出 UAC）…';
-    const r = await runExec(ctx, 'winget', [
-      'install', '--id', WINGET_PKG.docker, '--exact', '--silent',
-      '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity',
-    ], WINGET_TIMEOUT_MS);
+    step.detail = IS_WIN
+      ? '正在通过 winget 安装 Docker Desktop（约 600MB，可能弹出 UAC）…'
+      : '正在通过 apt 安装 docker.io…';
+    const r = IS_WIN
+      ? await runExec(ctx, 'winget', [
+        'install', '--id', WINGET_PKG.docker, '--exact', '--silent',
+        '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity',
+      ], WINGET_TIMEOUT_MS)
+      : await runApt(ctx, APT_PKG.docker, WINGET_TIMEOUT_MS);
     if (!r.ok) {
       const after = await probe();
       if (after.state !== 'ok' && after.state !== 'idle') {
@@ -326,7 +346,7 @@ async function installDocker(
     step.detail = '安装完成，正在启动 Docker Desktop…';
   } else {
     step.state = 'waiting';
-    step.detail = 'Docker 已安装但没启动，正在拉起 Docker Desktop…';
+      step.detail = IS_WIN ? 'Docker 已安装但没启动，正在拉起 Docker Desktop…' : 'Docker 已安装但 daemon 没应答，正在尝试启动…';
   }
 
   const launch = ctx.launchDocker ?? defaultLaunchDocker;
@@ -334,12 +354,12 @@ async function installDocker(
   if (it.state !== 'ok') {
     if (!launch()) {
       step.state = 'manual';
-      step.detail = '没找到 Docker Desktop：请手动启动它后回来重新检测';
+      step.detail = IS_WIN ? '没找到 Docker Desktop：请手动启动它后回来重新检测' : 'Docker daemon 没起来：sudo systemctl start docker 后再重新检测';
       return;
     }
     it = await waitProbe(ctx, 'docker', DOCKER_BOOT_MS, clock.sleep);
   }
-  settle(step, it, 'Docker Desktop 需要完成首次启动（WSL 初始化/重启）后才能用');
+  settle(step, it, IS_WIN ? 'Docker Desktop 需要完成首次启动（WSL 初始化/重启）后才能用' : 'Docker daemon 仍未应答：确认服务已启动且当前用户能跑 docker info');
 }
 
 /** 轮询单项直到 ok 或超时；返回最后一次探测结果（永远有值） */async function waitProbe(
@@ -373,9 +393,65 @@ function settle(step: InstallStep, it: DepItem, fallback: string): void {
 }
 
 async function defaultHasWinget(ctx: InstallerCtx): Promise<boolean> {
-  if (process.platform !== 'win32') return false;
+  if (!IS_WIN) return canAptInstall();
   const r = await runExec(ctx, 'winget', ['--version'], 15_000);
   return r.ok;
+}
+
+function canAptInstall(): boolean {
+  if (spawnSync('apt-get', ['--version'], { timeout: 5000 }).status !== 0) return false;
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return true;
+  return spawnSync('sudo', ['-n', 'true'], { timeout: 3000 }).status === 0;
+}
+
+function linuxManualHint(id: string): string {
+  if (id === 'python') return '未安装 Python：sudo apt-get install -y python3 后重新检测';
+  if (id === 'bash') return '未安装 Bash：sudo apt-get install -y bash 后重新检测';
+  if (id === 'qq') return '未安装 QQ：到 https://im.qq.com/linuxqq 下载 Linux 安装包，或改用 LLBot 无头直连';
+  if (id === 'docker') return '未安装 Docker：sudo apt-get install -y docker.io 后重新检测';
+  return '请按官网说明安装后回到这里重新检测';
+}
+
+async function installSysLinux(
+  ctx: InstallerCtx,
+  step: InstallStep,
+  clock: { now: () => number; sleep: (ms: number) => Promise<void> },
+  o: { probe: () => Promise<DepItem>; item: DepItem },
+): Promise<void> {
+  if (step.id === 'qq') {
+    step.state = 'manual';
+    step.detail = linuxManualHint('qq');
+    return;
+  }
+  const pkgs = APT_PKG[step.id];
+  if (!pkgs) {
+    step.state = 'manual';
+    step.detail = linuxManualHint(step.id);
+    return;
+  }
+  step.state = 'running';
+  step.detail = `正在通过 apt 安装 ${pkgs.join(' ')}…`;
+  const r = await runApt(ctx, pkgs, WINGET_TIMEOUT_MS);
+  const after = await o.probe();
+  if (after.state === 'ok') { step.state = 'ok'; step.detail = after.detail; step.percent = 100; return; }
+  if (!r.ok) {
+    step.state = 'failed';
+    step.detail = `安装失败：${lastLine(r.out) || 'apt 返回非零'}`.slice(0, 200);
+    return;
+  }
+  step.state = 'waiting';
+  step.detail = '安装完成，等待就绪…';
+  const it = await waitProbe(ctx, step.id, PROBE_WAIT_MS, clock.sleep);
+  settle(step, it, '装完后仍未探测到可执行文件：可能需要重开终端/重启内核');
+}
+
+function runApt(ctx: InstallerCtx, pkgs: string[], timeoutMs: number): Promise<{ ok: boolean; out: string }> {
+  const root = typeof process.getuid === 'function' && process.getuid() === 0;
+  const bin = root ? 'apt-get' : 'sudo';
+  const args = root
+    ? ['install', '-y', ...pkgs]
+    : ['-n', 'apt-get', 'install', '-y', ...pkgs];
+  return runExec(ctx, bin, args, timeoutMs);
 }
 
 function runExec(ctx: InstallerCtx, bin: string, args: string[], timeoutMs: number): Promise<{ ok: boolean; out: string }> {
@@ -404,6 +480,18 @@ function spawnCollect(bin: string, args: string[], timeoutMs: number): Promise<{
 }
 
 function defaultLaunchDocker(): boolean {
+  if (!IS_WIN) {
+    try {
+      const root = typeof process.getuid === 'function' && process.getuid() === 0;
+      const child = root
+        ? spawn('systemctl', ['start', 'docker'], { detached: true, stdio: 'ignore' })
+        : spawn('sudo', ['-n', 'systemctl', 'start', 'docker'], { detached: true, stdio: 'ignore' });
+      child.unref();
+      return true;
+    } catch {
+      return false;
+    }
+  }
   const exe = dockerDesktopExe();
   if (!exe) return false;
   try {
